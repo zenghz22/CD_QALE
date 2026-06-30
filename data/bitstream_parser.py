@@ -56,34 +56,68 @@ def extract_motion_vectors(video_path: str) -> List[Dict]:
         # frames[1] 是第二帧（P帧，包含宏块运动矢量）
     """
     try:
-        # 优先使用 mv_extractor（专为MV提取设计，速度更快）
+        # 优先使用 motion-vector-extractor（专为MV提取设计，速度更快）
         return _extract_mv_with_mvextractor(video_path)
     except ImportError:
-        logger.warning("mv_extractor 未安装，回退到 FFmpeg 方式（速度稍慢）")
+        logger.warning("motion-vector-extractor 未安装，回退到 FFmpeg 方式（速度稍慢）")
         return _extract_mv_with_ffmpeg(video_path)
 
 
 def _extract_mv_with_mvextractor(video_path: str) -> List[Dict]:
-    """使用 mv_extractor 库提取运动矢量（推荐方式）"""
-    import mv_extractor as mve  # pip install mv-extractor
+    """使用 motion-vector-extractor 库提取运动矢量（推荐方式）"""
+    try:
+        # motion-vector-extractor>=2.x exposes VideoCap from this module.
+        from mvextractor.videocap import VideoCap
+    except ImportError:
+        # Backward compatibility for older examples/packages that used
+        # a different import name.
+        import mv_extractor as mve
+        VideoCap = mve.VideoCapture
 
-    cap = mve.VideoCapture(video_path)
+    cap = VideoCap()
+    if hasattr(cap, "open"):
+        ret = cap.open(video_path)
+        if not ret:
+            raise RuntimeError(f"Could not open video: {video_path}")
+    else:
+        cap = VideoCap(video_path)
+
+    # We only need motion vectors; avoid returning decoded RGB frames when
+    # supported by the installed extractor.
+    if hasattr(cap, "set_decode_frames"):
+        cap.set_decode_frames(False)
+
     frames = []
     frame_idx = 0
 
     while True:
-        # cap.read() 返回: (success, frame_rgb, motion_vectors, frame_type, pts)
+        # motion-vector-extractor 2.x returns:
+        #   (success, frame_rgb, motion_vectors, frame_type)
+        # Some older wrappers may also return pts as a fifth element.
         # 注意：frame_rgb 是可选的RGB帧，MV提取本身不需要解码像素
-        # 但 mv_extractor 会顺便给你RGB帧，如果只要MV可以忽略它
-        ret, _, mvs, frame_type, pts = cap.read()
+        read_result = cap.read()
+        if len(read_result) == 5:
+            ret, _, mvs, frame_type, pts = read_result
+        else:
+            ret, _, mvs, frame_type = read_result
+            pts = frame_idx
         if not ret:
             break
 
-        # mvs 的格式：每行 [w, h, src_x, src_y, dst_x, dst_y, flags, ...]
-        # w, h 是宏块大小（通常16），(src_x, src_y) 是源位置，(dst_x, dst_y) 是目标位置
         if mvs is not None and len(mvs) > 0:
-            # 只保留 src_x, src_y, dst_x, dst_y 四列
-            mv_array = mvs[:, [2, 3, 4, 5]].astype(np.float32)
+            mvs = np.asarray(mvs, dtype=np.float32)
+            if mvs.shape[1] >= 10:
+                # motion-vector-extractor 2.x follows FFmpeg AVMotionVector
+                # layout where dst is columns 5/6 and motion is columns 7/8
+                # with denominator motion_scale in column 9.
+                dst_x = mvs[:, 5]
+                dst_y = mvs[:, 6]
+                src_x = dst_x + mvs[:, 7] / np.maximum(mvs[:, 9], 1.0)
+                src_y = dst_y + mvs[:, 8] / np.maximum(mvs[:, 9], 1.0)
+                mv_array = np.stack([src_x, src_y, dst_x, dst_y], axis=1).astype(np.float32)
+            else:
+                # Older wrappers commonly expose [w, h, src_x, src_y, dst_x, dst_y, ...].
+                mv_array = mvs[:, [2, 3, 4, 5]].astype(np.float32)
         else:
             mv_array = np.zeros((0, 4), dtype=np.float32)
 
