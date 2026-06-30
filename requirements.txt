@@ -1,0 +1,13 @@
+torch>=2.0.0
+torchvision>=0.15.0
+numpy>=1.24.0
+ftfy
+regex
+tqdm
+Pillow>=9.0.0
+opencv-python>=4.7.0
+git+https://github.com/openai/CLIP.git
+motion-vector-extractor>=0.1.0
+faiss-cpu>=1.7.4
+h5py>=3.8.0
+einops>=0.6.0
