@@ -64,8 +64,8 @@ class TrainConfig:
     """训练配置"""
 
     # ── 数据 ──────────────────────────────────────────────────────────────────
-    data_root: str = "data/features"    # 离线提取的特征存放目录
-    oracle_file: str = "data/oracle_labels.json"  # Oracle标签文件
+    data_root: str = "/home/zenghanzhang/cd_qale/verify_videos"    # 离线提取的特征存放目录
+    oracle_file: str = "/home/zenghanzhang/cd_qale/verify_videos/oracle_labels.json"  # Oracle标签文件
 
     # ── 阶段1+2：预训练编码器（自监督，不需要QA标注）────────────────────────
     pretrain_batch_size: int = 256

@@ -62,7 +62,7 @@ def precompute_clip_targets(data_root: str, device: str = "cuda"):
     """
     import clip
     import h5py
-    from data.bitstream_parser import load_gop_features
+    from data.dataset import load_gop_features
 
     print("=" * 60)
     print("离线预计算 CLIP 目标特征")

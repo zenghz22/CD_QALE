@@ -177,20 +177,24 @@ def evaluate_recall(encoder:  CDEncoder,
         N = dc_imgs.size(0)
 
         # Step 1: 网络A提取GOP语义向量
-        gop_vecs_list = []
-        for i in range(N):
-            gop_v = encoder.encode_single_gop(
-                dc_imgs[i:i+1],     # 取当前GOP（中间那个）
-                mv_stats[i:i+1, 1], # 取中间GOP的MV统计
-                mv_fields[i:i+1, 1] # 取中间GOP的MV场
+        # dc_imgs/mv_stats/mv_fields 已经是每个 GOP 的 3-GOP 时序窗口，
+        # 形状分别为 (N, 3, 3, 18, 32)、(N, 3, 21)、(N, 3, 2, 16, 9)。
+        # 因此这里必须调用 encoder.forward() 做时序聚合，而不是
+        # encode_single_gop()；后者只接受单个 GOP 的 4D DC 图像输入。
+        gop_vec_chunks = []
+        encode_batch_size = 128
+        for start in range(0, N, encode_batch_size):
+            end = min(start + encode_batch_size, N)
+            gop_vec_chunks.append(
+                encoder(
+                    dc_imgs[start:end],
+                    mv_stats[start:end],
+                    mv_fields[start:end],
+                    return_projections=False,
+                )
             )
-            gop_vecs_list.append(gop_v)
-        gop_vecs = torch.cat(gop_vecs_list, dim=0)  # (N, 256)
-
-        # 但实际上应该用时序聚合后的向量
-        # 这里简化：直接用encode_single_gop
-        # 完整实现应调用 encoder.forward() 处理时序窗口
-
+        gop_vecs = torch.cat(gop_vec_chunks, dim=0)  # (N, 256)        
+        
         # Step 2: 网络B计算相关性分数
         scores = router(gop_vecs, q_tokens.unsqueeze(0))  # (N,)
 
