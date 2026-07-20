@@ -220,7 +220,7 @@ class RouterDataset(Dataset):
     def __init__(self,
                  oracle_file: str,
                  feat_root:   str,
-                 split:       str = "train",  # "train" 或 "val"
+                 split:       str = "train",  # "train"、"val" 或 "all"
                  split_ratio: float = 0.9):   # 90%训练，10%验证
         self.feat_root = Path(feat_root)
 
@@ -228,12 +228,18 @@ class RouterDataset(Dataset):
         with open(oracle_file, 'r', encoding='utf-8') as f:
             all_data = json.load(f)
 
-        # 按split_ratio划分训练/验证集
+        # 按 split_ratio 划分训练/验证集；当 split="all" 时使用整个文件。
+        # 这用于官方 train/val JSONL 已经分开的实验：训练 loader 读取
+        # train_oracle_labels.json 全量，验证 loader 读取 val_oracle_labels.json 全量。
         n_train = int(len(all_data) * split_ratio)
         if split == "train":
             self.data = all_data[:n_train]
-        else:
+        elif split == "val":
             self.data = all_data[n_train:]
+        elif split == "all":
+            self.data = all_data
+        else:
+            raise ValueError(f"Unknown split: {split!r}; expected 'train', 'val', or 'all'")
 
         print(f"[RouterDataset] {split} 集: {len(self.data)} 个样本")
 
@@ -582,13 +588,16 @@ def make_pretrain_loader(data_root: str,
 def make_router_loader(oracle_file: str,
                         feat_root: str,
                         split: str = "train",
-                        num_workers: int = 2) -> DataLoader:
+                        num_workers: int = 2,
+                        shuffle: Optional[bool] = None) -> DataLoader:
     """创建路由网络训练DataLoader"""
     dataset = RouterDataset(oracle_file, feat_root, split=split)
+    if shuffle is None:
+        shuffle = (split == "train")
     return DataLoader(
         dataset,
         batch_size=1,               # 固定batch_size=1（GOP数量可变）
-        shuffle=(split == "train"),
+        shuffle=shuffle,
         num_workers=num_workers,
         collate_fn=router_collate_fn,
         pin_memory=False,           # batch_size=1时pin_memory收益不大

@@ -160,7 +160,26 @@ class CDQALEPipeline:
                               weights_only=True)
 
             self.encoder.load_state_dict(ckpt["encoder_state"])
-            self.router.load_state_dict(ckpt["router_state"])
+
+            # TextTower lazily attaches OpenAI CLIP at the first text encoding.
+            # Checkpoints saved after that point contain the frozen CLIP weights
+            # under ``text_tower._clip_model.*``.  A newly created TextTower has
+            # no such child module yet, so those keys must not be restored here:
+            # _load_clip() will load the configured frozen CLIP model instead.
+            # Keep strict loading for every trainable router weight, so a genuine
+            # architecture/checkpoint mismatch is still reported to the user.
+            router_state = {
+                key: value
+                for key, value in ckpt["router_state"].items()
+                if not key.startswith("text_tower._clip_model.")
+            }
+            skipped_clip_keys = len(ckpt["router_state"]) - len(router_state)
+            self.router.load_state_dict(router_state, strict=True)
+            if skipped_clip_keys:
+                print(
+                    f"[Pipeline] 跳过 {skipped_clip_keys} 个冻结 CLIP 权重；"
+                    "将在首次文本编码时按当前配置懒加载。"
+                )
             print(f"[Pipeline] ✓ 模型加载成功")
         else:
             print(f"[Pipeline] ⚠ 未找到检查点，使用随机初始化权重（仅用于测试）")

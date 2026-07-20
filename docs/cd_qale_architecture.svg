@@ -1,0 +1,165 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1120" viewBox="0 0 1600 1120">
+  <defs>
+    <style>
+      .bg { fill: #f7fafc; }
+      .panel { fill: #ffffff; stroke: #1f2937; stroke-width: 2; rx: 18; }
+      .stage { fill: #eef2ff; stroke: #4f46e5; stroke-width: 2; rx: 14; }
+      .data { fill: #ecfdf5; stroke: #059669; stroke-width: 2; rx: 12; }
+      .modelA { fill: #fff7ed; stroke: #ea580c; stroke-width: 2; rx: 12; }
+      .modelB { fill: #fdf2f8; stroke: #db2777; stroke-width: 2; rx: 12; }
+      .train { fill: #fefce8; stroke: #ca8a04; stroke-width: 2; rx: 12; }
+      .out { fill: #eff6ff; stroke: #2563eb; stroke-width: 2; rx: 12; }
+      .small { font: 18px sans-serif; fill: #111827; }
+      .tiny { font: 15px sans-serif; fill: #374151; }
+      .title { font: 34px sans-serif; font-weight: 700; fill: #111827; }
+      .subtitle { font: 22px sans-serif; font-weight: 700; fill: #111827; }
+      .label { font: 20px sans-serif; font-weight: 700; fill: #111827; }
+      .muted { font: 16px sans-serif; fill: #6b7280; }
+      .arrow { stroke: #111827; stroke-width: 2.4; fill: none; marker-end: url(#arrow); }
+      .dash { stroke: #6b7280; stroke-width: 2; fill: none; stroke-dasharray: 8 6; marker-end: url(#arrowGray); }
+      .note { fill: #111827; font: 16px sans-serif; }
+    </style>
+    <marker id="arrow" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto">
+      <path d="M2,2 L10,6 L2,10 Z" fill="#111827" />
+    </marker>
+    <marker id="arrowGray" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto">
+      <path d="M2,2 L10,6 L2,10 Z" fill="#6b7280" />
+    </marker>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="1600" height="1120" />
+  <text class="title" x="60" y="58">CD-QALE：压缩域查询自适应懒编码架构图</text>
+  <text class="muted" x="60" y="88">目标：不全量解码视频，先用码流中的 DC / MV 免费信号定位相关 GOP，再只解码 Top-K 片段送入 VLM。</text>
+
+  <!-- Inputs -->
+  <rect class="panel" x="40" y="120" width="300" height="180" />
+  <text class="subtitle" x="65" y="155">输入</text>
+  <rect class="data" x="65" y="175" width="245" height="48" />
+  <text class="small" x="88" y="206">压缩视频码流 H.264/H.265</text>
+  <rect class="data" x="65" y="235" width="245" height="42" />
+  <text class="small" x="97" y="262">用户 Query 文本</text>
+
+  <!-- Parser -->
+  <rect class="stage" x="390" y="110" width="310" height="210" />
+  <text class="subtitle" x="420" y="145">Pass 1：码流解析</text>
+  <text class="small" x="420" y="180">不触发完整 GPU 解码</text>
+  <text class="tiny" x="420" y="210">• 提取 I 帧 DC 缩略图</text>
+  <text class="tiny" x="445" y="236">shape = (3, 18, 32)</text>
+  <text class="tiny" x="420" y="266">• 提取 P/B 帧运动矢量 MV</text>
+  <text class="tiny" x="420" y="292">• 按 GOP 切分时间片段</text>
+
+  <path class="arrow" d="M340,205 C360,205 370,205 390,205" />
+
+  <!-- Features -->
+  <rect class="panel" x="750" y="110" width="355" height="210" />
+  <text class="subtitle" x="780" y="145">GOP 压缩域特征</text>
+  <rect class="data" x="780" y="165" width="285" height="38" />
+  <text class="tiny" x="800" y="190">dc_thumbnail：3×18×32</text>
+  <rect class="data" x="780" y="212" width="285" height="38" />
+  <text class="tiny" x="800" y="237">mv_stats：21 维统计量</text>
+  <rect class="data" x="780" y="259" width="285" height="38" />
+  <text class="tiny" x="800" y="284">mv_field：2×16×9 运动场图</text>
+  <path class="arrow" d="M700,215 C720,215 730,215 750,215" />
+
+  <!-- Network A -->
+  <rect class="panel" x="80" y="380" width="640" height="420" />
+  <text class="subtitle" x="110" y="420">网络 A：CDEncoder（压缩域 → GOP 语义向量）</text>
+  <text class="muted" x="110" y="448">输入为每个 GOP 及其前后邻居的 3-GOP 时间窗口</text>
+
+  <rect class="modelA" x="115" y="475" width="220" height="95" />
+  <text class="label" x="135" y="505">DCConvEncoder</text>
+  <text class="tiny" x="135" y="532">Conv-BN-ReLU ×3</text>
+  <text class="tiny" x="135" y="556">GAP + Linear → 128d</text>
+
+  <rect class="modelA" x="115" y="605" width="220" height="115" />
+  <text class="label" x="145" y="635">MVEncoder</text>
+  <text class="tiny" x="135" y="662">mv_stats：LayerNorm 21d</text>
+  <text class="tiny" x="135" y="688">mv_field：小 CNN → 60d</text>
+  <text class="tiny" x="135" y="712">拼接 → 81d</text>
+
+  <rect class="modelA" x="390" y="505" width="250" height="105" />
+  <text class="label" x="445" y="535">GOPFusion</text>
+  <text class="tiny" x="410" y="562">门控：DC 控制 MV 权重</text>
+  <text class="tiny" x="410" y="588">[DC128; gated MV81] → 256d</text>
+
+  <rect class="modelA" x="390" y="655" width="250" height="95" />
+  <text class="label" x="420" y="685">TemporalAggregator</text>
+  <text class="tiny" x="410" y="712">3-GOP 窗口 + 多头注意力</text>
+  <text class="tiny" x="410" y="736">输出 eᵢ ∈ R²⁵⁶</text>
+
+  <path class="arrow" d="M335,522 C360,522 365,540 390,548" />
+  <path class="arrow" d="M335,665 C360,665 365,585 390,575" />
+  <path class="arrow" d="M515,610 C515,630 515,640 515,655" />
+
+  <rect class="train" x="115" y="745" width="220" height="35" />
+  <text class="tiny" x="132" y="768">训练头：CLIP 对齐 / ΔCLIP</text>
+
+  <!-- Network B -->
+  <rect class="panel" x="790" y="380" width="700" height="420" />
+  <text class="subtitle" x="820" y="420">网络 B：CDQALERouter（Query 自适应路由）</text>
+  <text class="muted" x="820" y="448">对每个 GOP 输出相关性分数 sᵢ ∈ [0, 1]</text>
+
+  <rect class="modelB" x="820" y="475" width="235" height="110" />
+  <text class="label" x="875" y="505">TextTower</text>
+  <text class="tiny" x="840" y="532">CLIP Text Encoder 冻结</text>
+  <text class="tiny" x="840" y="558">512d → Linear+LN → 256d</text>
+
+  <rect class="modelB" x="820" y="625" width="235" height="95" />
+  <text class="label" x="845" y="655">VideoAdaptation</text>
+  <text class="tiny" x="840" y="682">Residual MLP + LayerNorm</text>
+  <text class="tiny" x="840" y="706">vᵢ 256d → vᵢ' 256d</text>
+
+  <rect class="modelB" x="1115" y="500" width="310" height="105" />
+  <text class="label" x="1165" y="530">交互特征拼接</text>
+  <text class="tiny" x="1140" y="558">[v; q; v⊙q; |v-q|]</text>
+  <text class="tiny" x="1140" y="584">4 × 256 = 1024d</text>
+
+  <rect class="modelB" x="1115" y="650" width="310" height="105" />
+  <text class="label" x="1190" y="680">ScoringHead</text>
+  <text class="tiny" x="1140" y="708">MLP：1024 → 256 → 64 → 1</text>
+  <text class="tiny" x="1140" y="732">Sigmoid 得到相关性分数</text>
+
+  <path class="arrow" d="M1055,532 C1080,532 1090,545 1115,552" />
+  <path class="arrow" d="M1055,675 C1080,675 1090,585 1115,575" />
+  <path class="arrow" d="M1270,605 C1270,625 1270,635 1270,650" />
+
+  <!-- A to B -->
+  <path class="arrow" d="M640,702 C700,702 740,675 820,675" />
+  <text class="note" x="660" y="680">eᵢ / GOP 向量</text>
+  <path class="arrow" d="M310,256 C520,350 700,480 820,520" />
+  <text class="note" x="520" y="370">Query</text>
+
+  <!-- Output -->
+  <rect class="panel" x="470" y="860" width="660" height="195" />
+  <text class="subtitle" x="500" y="895">输出与下游</text>
+  <rect class="out" x="505" y="920" width="260" height="52" />
+  <text class="small" x="535" y="952">Top-K GOP 时间戳</text>
+  <rect class="out" x="805" y="920" width="285" height="52" />
+  <text class="small" x="840" y="952">仅解码相关片段</text>
+  <rect class="out" x="640" y="990" width="330" height="45" />
+  <text class="small" x="678" y="1019">送入 VLM / Video LLM 回答问题</text>
+
+  <path class="arrow" d="M1270,755 C1200,830 1080,875 1090,920" />
+  <path class="arrow" d="M765,946 C785,946 790,946 805,946" />
+  <path class="arrow" d="M948,972 C930,986 905,990 890,990" />
+
+  <!-- Training panel -->
+  <rect class="panel" x="1180" y="850" width="360" height="220" />
+  <text class="subtitle" x="1210" y="885">训练监督</text>
+  <rect class="train" x="1210" y="910" width="290" height="50" />
+  <text class="tiny" x="1230" y="940">QVHighlights → oracle_labels.json</text>
+  <rect class="train" x="1210" y="972" width="290" height="70" />
+  <text class="tiny" x="1230" y="1000">阶段1/2：InfoNCE + MotionAlign</text>
+  <text class="tiny" x="1230" y="1026">阶段3：BPR / ListNet / 课程负样本</text>
+
+  <path class="dash" d="M1360,850 C1360,820 1350,790 1310,755" />
+  <path class="dash" d="M1210,945 C1000,840 740,795 640,745" />
+
+  <!-- Legend -->
+  <rect class="panel" x="1180" y="120" width="360" height="190" />
+  <text class="subtitle" x="1210" y="155">图例</text>
+  <rect class="data" x="1210" y="175" width="30" height="20" /><text class="tiny" x="1250" y="191">数据 / 特征</text>
+  <rect class="stage" x="1210" y="205" width="30" height="20" /><text class="tiny" x="1250" y="221">处理阶段</text>
+  <rect class="modelA" x="1210" y="235" width="30" height="20" /><text class="tiny" x="1250" y="251">网络 A 模块</text>
+  <rect class="modelB" x="1210" y="265" width="30" height="20" /><text class="tiny" x="1250" y="281">网络 B 模块</text>
+</svg>
