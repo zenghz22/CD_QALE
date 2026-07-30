@@ -1,5 +1,5 @@
 /verify*
 /dataset*
 __pycache__/
-mlvu*
-router*
+/mlvu*
+/router*
