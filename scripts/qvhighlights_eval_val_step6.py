@@ -87,6 +87,39 @@ def parse_ratios(raw: str) -> List[float]:
     return [float(x) for x in raw.split(",") if x.strip()]
 
 
+def recall_distribution(values: List[float]) -> Dict[str, object]:
+    """Compact distribution stats for per-query oracle recall values."""
+    if not values:
+        return {
+            "median": 0.0,
+            "p25": 0.0,
+            "p75": 0.0,
+            "zero_recall_rate": 0.0,
+            "full_recall_rate": 0.0,
+            "histogram_bins": ["0", "(0,0.2]", "(0.2,0.4]", "(0.4,0.6]", "(0.6,0.8]", "(0.8,1.0]"],
+            "histogram_counts": [0, 0, 0, 0, 0, 0],
+        }
+
+    arr = np.asarray(values, dtype=np.float32)
+    counts = [
+        int(np.sum(arr == 0.0)),
+        int(np.sum((arr > 0.0) & (arr <= 0.2))),
+        int(np.sum((arr > 0.2) & (arr <= 0.4))),
+        int(np.sum((arr > 0.4) & (arr <= 0.6))),
+        int(np.sum((arr > 0.6) & (arr <= 0.8))),
+        int(np.sum((arr > 0.8) & (arr <= 1.0))),
+    ]
+    return {
+        "median": float(np.median(arr)),
+        "p25": float(np.percentile(arr, 25)),
+        "p75": float(np.percentile(arr, 75)),
+        "zero_recall_rate": float(np.mean(arr == 0.0)),
+        "full_recall_rate": float(np.mean(arr >= 1.0)),
+        "histogram_bins": ["0", "(0,0.2]", "(0.2,0.4]", "(0.4,0.6]", "(0.6,0.8]", "(0.8,1.0]"],
+        "histogram_counts": counts,
+    }
+
+
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Run val-only Step6 routing evaluation on QVHighlights oracle labels")
     p.add_argument("--oracle-file", type=Path, required=True)
@@ -158,6 +191,7 @@ def main() -> None:
             "avg_oracle_recall": float(mean(vals["recalls"])) if vals["recalls"] else 0.0,
             "hit_any_rate": float(mean(vals["hit_any"])) if vals["hit_any"] else 0.0,
             "avg_decode_ratio": float(mean(vals["decode_ratios"])) if vals["decode_ratios"] else 0.0,
+            "recall_distribution": recall_distribution(vals["recalls"]),
         }
 
     print(json.dumps(summary, ensure_ascii=False, indent=2))

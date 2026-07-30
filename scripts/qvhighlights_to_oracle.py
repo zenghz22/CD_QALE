@@ -66,7 +66,7 @@ def read_jsonl(path: Path) -> List[Dict[str, Any]]:
 
 
 def first_unique_vids(items: Iterable[Dict[str, Any]], max_videos: int) -> List[str]:
-    """Return the first max_videos unique QVHighlights video ids in file order."""
+    """Return first N unique QVHighlights video ids; max_videos <= 0 means all."""
     vids: List[str] = []
     seen = set()
     for item in items:
@@ -75,7 +75,7 @@ def first_unique_vids(items: Iterable[Dict[str, Any]], max_videos: int) -> List[
             continue
         seen.add(vid)
         vids.append(str(vid))
-        if len(vids) >= max_videos:
+        if max_videos > 0 and len(vids) >= max_videos:
             break
     return vids
 
@@ -296,7 +296,7 @@ def parse_args() -> argparse.Namespace:
         "--max-videos",
         type=int,
         default=100,
-        help="Use annotations from the first N unique videos in JSONL order",
+        help="Use annotations from the first N unique videos in JSONL order; <=0 means all available",
     )
     parser.add_argument(
         "--max-samples",
@@ -354,9 +354,6 @@ def main() -> None:
         raise FileNotFoundError(f"JSONL not found: {jsonl_path}")
     if not feature_dir.exists():
         raise FileNotFoundError(f"Feature directory not found: {feature_dir}")
-    if args.max_videos <= 0:
-        raise ValueError("--max-videos must be positive")
-
     items = read_jsonl(jsonl_path)
     selected_vids = set(first_unique_vids(items, args.max_videos))
     selected_items = [item for item in items if item.get("vid") in selected_vids]

@@ -180,6 +180,50 @@ def add_bar_chart(parts: List[str], metrics: Dict[str, Dict[str, float]], pos_te
     parts.append(f'<text x="{x + w - 18}" y="{y + h - 20}" text-anchor="end" font-size="12" fill="#6b7280">{esc(pos_text)}</text>')
 
 
+def add_recall_histogram_chart(parts: List[str], metrics: Dict[str, Dict[str, Any]],
+                               x: float, y: float, w: float, h: float, title: str) -> None:
+    """Plot per-query oracle recall histograms for each top-k setting."""
+    parts.extend(panel(x, y, w, h, title))
+    if not metrics:
+        parts.append(f'<text x="{x + w / 2}" y="{y + h / 2}" text-anchor="middle" font-size="16" fill="#6b7280">无 recall distribution</text>')
+        return
+
+    names = list(metrics.keys())
+    first_dist = metrics[names[0]].get("recall_distribution", {}) if names else {}
+    bins = first_dist.get("histogram_bins", ["0", "(0,0.2]", "(0.2,0.4]", "(0.4,0.6]", "(0.6,0.8]", "(0.8,1.0]"])
+    distributions = [metrics[name].get("recall_distribution", {}) for name in names]
+    counts_by_name = [dist.get("histogram_counts", [0] * len(bins)) for dist in distributions]
+    max_count = max([max(counts) if counts else 0 for counts in counts_by_name] + [1])
+
+    plot_x, plot_y, plot_w, plot_h = x + 65, y + 58, w - 105, h - 115
+    add_y_ticks(parts, plot_x, plot_y, plot_h, 0.0, float(max_count), ticks=5)
+    group_w = plot_w / max(len(bins), 1)
+    bar_w = min(22, group_w / max(len(names) + 1, 2))
+    colors = ["#2563eb", "#059669", "#ea580c", "#7c3aed", "#0891b2"]
+
+    for i, bin_label in enumerate(bins):
+        group_center = plot_x + i * group_w + group_w / 2
+        for j, (name, counts) in enumerate(zip(names, counts_by_name)):
+            count = int(counts[i]) if i < len(counts) else 0
+            bh = count / max_count * plot_h
+            bx = group_center + (j - (len(names) - 1) / 2) * (bar_w + 3) - bar_w / 2
+            by = plot_y + plot_h - bh
+            color = colors[j % len(colors)]
+            parts.append(f'<rect x="{bx:.1f}" y="{by:.1f}" width="{bar_w:.1f}" height="{bh:.1f}" fill="{color}" />')
+            if count > 0:
+                parts.append(f'<text x="{bx + bar_w / 2:.1f}" y="{by - 4:.1f}" text-anchor="middle" font-size="10" fill="{color}">{count}</text>')
+        parts.append(f'<text x="{group_center:.1f}" y="{plot_y + plot_h + 18:.1f}" text-anchor="middle" font-size="11" fill="#374151">{esc(bin_label)}</text>')
+
+    for j, name in enumerate(names):
+        lx = x + 65 + j * 95
+        ly = y + h - 20
+        color = colors[j % len(colors)]
+        dist = metrics[name].get("recall_distribution", {})
+        zr = float(dist.get("zero_recall_rate", 0.0))
+        parts.append(f'<rect x="{lx}" y="{ly - 10}" width="12" height="12" fill="{color}" />')
+        parts.append(f'<text x="{lx + 18}" y="{ly}" font-size="13" fill="#374151">{esc(name)} zero={fmt(zr, 2)}</text>')
+
+
 def best_record(records: List[Dict[str, Any]], key: str, higher_is_better: bool = True) -> Dict[str, Any] | None:
     valid = [r for r in records if key in r and r[key] is not None]
     if not valid:
@@ -260,6 +304,17 @@ def build_text_report(phase1: List[Dict[str, Any]], router: List[Dict[str, Any]]
                 f"| {name} | {fmt(metric.get('avg_oracle_recall'))} | "
                 f"{fmt(metric.get('hit_any_rate'))} | {fmt(metric.get('avg_decode_ratio'))} |"
             )
+        lines.append("")
+        lines.append("### Per-query recall 分布")
+        lines.append("| topk | median | p25 | p75 | zero_recall_rate | full_recall_rate | histogram_counts |")
+        lines.append("|---|---:|---:|---:|---:|---:|---|")
+        for name, metric in metrics.items():
+            dist = metric.get("recall_distribution", {})
+            lines.append(
+                f"| {name} | {fmt(dist.get('median'))} | {fmt(dist.get('p25'))} | "
+                f"{fmt(dist.get('p75'))} | {fmt(dist.get('zero_recall_rate'))} | "
+                f"{fmt(dist.get('full_recall_rate'))} | {dist.get('histogram_counts', [])} |"
+            )
     else:
         lines.append("- 未找到 Step6 metrics")
     lines.append("")
@@ -307,8 +362,8 @@ def main() -> None:
     pos_text = f"samples={eval_summary.get('count', 0)} videos={eval_summary.get('unique_videos', 0)} avg_pos={float(pos.get('avg_pos_gops', 0.0)):.2f}"
 
     parts = [
-        '<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="1250" viewBox="0 0 1400 1250">',
-        '<rect width="1400" height="1250" fill="#f7fafc" />',
+        '<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="1600" viewBox="0 0 1400 1600">',
+        '<rect width="1400" height="1600" fill="#f7fafc" />',
         f'<text x="50" y="52" font-size="30" font-weight="700" fill="#111827">{esc(args.title)}</text>',
         f'<text x="50" y="82" font-size="15" fill="#6b7280">checkpoint={esc(checkpoint_dir)} | eval={esc(eval_json)}</text>',
     ]
@@ -325,6 +380,7 @@ def main() -> None:
     add_line_chart(parts, router, [("recall@10%", "R@10%", "#2563eb"), ("recall@20%", "R@20%", "#059669"), ("recall@30%", "R@30%", "#ea580c")],
                    50, 835, 620, 300, "训练内部验证 Recall", (0.0, 1.0))
     add_bar_chart(parts, metrics, pos_text, 730, 835, 620, 300, f"Step6 官方验证路由指标（split={eval_summary.get('split', 'unknown')}）")
+    add_recall_histogram_chart(parts, metrics, 50, 1195, 1300, 300, "Step6 每条样本 Oracle Recall 分布直方图")
     parts.append('</svg>')
 
     output = args.output.expanduser().resolve()

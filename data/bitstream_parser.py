@@ -283,6 +283,43 @@ def get_video_pts_for_iframes(video_path: str) -> List[float]:
     return pts_list
 
 
+def get_video_fps(video_path: str) -> float:
+    """Read the nominal video FPS without scanning every decoded frame."""
+    import cv2
+
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        raise RuntimeError(f"无法打开视频以读取 FPS: {video_path}")
+
+    fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+    cap.release()
+
+    if fps <= 0.0:
+        raise RuntimeError(f"无法读取有效 FPS: {video_path}")
+    return fps
+
+
+def get_iframe_pts_from_frame_indices(
+    frames: List[Dict],
+    fps: float,
+) -> List[float]:
+    """Derive I-frame timestamps for constant-frame-rate video from frame indices.
+
+    ``motion-vector-extractor`` can return a frame index in place of a real PTS
+    on some versions.  For CFR videos, ``frame_idx / fps`` exactly matches the
+    FFprobe timestamp sequence, avoiding an additional full ``-show_frames``
+    scan.  Variable-frame-rate videos should use :func:`get_video_pts_for_iframes`.
+    """
+    if fps <= 0.0:
+        raise ValueError(f"fps must be positive, got {fps}")
+
+    return [
+        float(frame["frame_idx"]) / fps
+        for frame in frames
+        if str(frame.get("frame_type", "")).upper() == "I"
+    ]
+
+
 # ════════════════════════════════════════════════════════════════════════════
 # 3. GOP 分割
 # ════════════════════════════════════════════════════════════════════════════
@@ -470,10 +507,18 @@ def compute_mv_field_map(gop_frames: List[Dict],
           第0通道是归一化的 dx（水平运动方向强度）
           第1通道是归一化的 dy（垂直运动方向强度）
     """
-    # 初始化：用于累积运动幅度的最大值地图
+    # 初始化：用于累积运动幅度的最大值地图。下面的实现保持原来的
+    # “峰值运动投影”语义，但将每个 MV 块的 Python 循环替换为 NumPy
+    # 聚合；长视频上的 GOP 特征提取会因此明显更快。
     max_mag_map = np.zeros((field_h, field_w), dtype=np.float32)
     dominant_dx  = np.zeros((field_h, field_w), dtype=np.float32)
     dominant_dy  = np.zeros((field_h, field_w), dtype=np.float32)
+
+    # 展平后便于使用 np.maximum.at 按空间 cell 执行归约。
+    n_cells = field_h * field_w
+    global_max_mag = max_mag_map.reshape(-1)
+    global_dx = dominant_dx.reshape(-1)
+    global_dy = dominant_dy.reshape(-1)
 
     for frame in gop_frames:
         if frame["frame_type"] not in ("P", "B"):
@@ -484,6 +529,8 @@ def compute_mv_field_map(gop_frames: List[Dict],
 
         motion_x = mvs[:, 2] - mvs[:, 0]
         motion_y = mvs[:, 3] - mvs[:, 1]
+        # 保留 NumPy 默认精度，避免在与旧实现的 float32 累积地图比较前
+        # 提前舍入，从而维持严格相同的峰值选择语义。
         magnitude = np.sqrt(motion_x**2 + motion_y**2)
 
         # 把宏块映射到 field_h × field_w 的网格
@@ -498,21 +545,58 @@ def compute_mv_field_map(gop_frames: List[Dict],
         n_cols_est = max(1, int(np.sqrt(n_blocks * 16 / 9)))
         n_rows_est = max(1, n_blocks // n_cols_est)
 
-        for idx in range(min(n_blocks, n_rows_est * n_cols_est)):
-            row = idx // n_cols_est
-            col = idx % n_cols_est
+        usable_blocks = min(n_blocks, n_rows_est * n_cols_est)
+        if usable_blocks <= 0:
+            continue
 
-            # 映射到 field_h × field_w 网格
-            gr = int(row * field_h / max(n_rows_est, 1))
-            gc = int(col * field_w / max(n_cols_est, 1))
-            gr = min(gr, field_h - 1)
-            gc = min(gc, field_w - 1)
+        # 将所有宏块一次性映射到 field_h × field_w 网格。
+        indices = np.arange(usable_blocks)
+        rows = indices // n_cols_est
+        cols = indices % n_cols_est
+        grid_rows = np.minimum(
+            (rows * field_h / max(n_rows_est, 1)).astype(np.int64),
+            field_h - 1,
+        )
+        grid_cols = np.minimum(
+            (cols * field_w / max(n_cols_est, 1)).astype(np.int64),
+            field_w - 1,
+        )
+        flat_cells = grid_rows * field_w + grid_cols
 
-            # 如果这个宏块的运动比当前记录的更强，更新地图
-            if magnitude[idx] > max_mag_map[gr, gc]:
-                max_mag_map[gr, gc] = magnitude[idx]
-                dominant_dx[gr, gc] = motion_x[idx]
-                dominant_dy[gr, gc] = motion_y[idx]
+        frame_mag = magnitude[:usable_blocks]
+        frame_dx = motion_x[:usable_blocks]
+        frame_dy = motion_y[:usable_blocks]
+
+        # 每帧内先按空间 cell 求最大 MV 幅度。np.maximum.at 能正确处理
+        # 多个宏块落入同一个 cell 的重复索引。
+        local_max_mag = np.zeros(n_cells, dtype=magnitude.dtype)
+        np.maximum.at(local_max_mag, flat_cells, frame_mag)
+
+        # 原始逐块循环在并列最大值时保留最早出现的宏块：第一个严格
+        # 大于已有值的块会写入，后续相等的块不会覆盖。这里显式保留该
+        # 规则，避免优化前后特征发生细微变化。
+        candidate_indices = np.flatnonzero(
+            frame_mag == local_max_mag[flat_cells]
+        )
+        if len(candidate_indices) == 0:
+            continue
+
+        candidate_cells = flat_cells[candidate_indices]
+        unique_cells, first_positions = np.unique(
+            candidate_cells,
+            return_index=True,
+        )
+        best_indices = candidate_indices[first_positions]
+        best_mag = frame_mag[best_indices]
+
+        # 跨帧同样只接受“严格更大”的运动，保持旧实现语义。
+        update_mask = best_mag > global_max_mag[unique_cells]
+        update_cells = unique_cells[update_mask]
+        update_indices = best_indices[update_mask]
+
+        global_max_mag[update_cells] = frame_mag[update_indices]
+        global_dx[update_cells] = frame_dx[update_indices]
+        global_dy[update_cells] = frame_dy[update_indices]
 
     # 归一化到 [-1, 1] 范围
     max_val = max(max_mag_map.max(), 1e-8)
@@ -534,6 +618,7 @@ def extract_video_features(
     dc_height: int = 18,
     mv_field_h: int = 16,
     mv_field_w: int = 9,
+    timestamp_source: str = "frame_index",
     verbose: bool = False,
 ) -> List[Dict]:
     """
@@ -545,6 +630,9 @@ def extract_video_features(
         video_path: 视频文件路径
         dc_width, dc_height: I帧缩略图尺寸
         mv_field_h, mv_field_w: MV场地图尺寸
+        timestamp_source: GOP 时间戳来源。"frame_index"（默认）适用于
+            恒定帧率视频，以 I 帧索引 / FPS 推导时间并避免一次 FFprobe
+            全帧扫描；"ffprobe" 为兼容可变帧率视频的旧路径。
         verbose: 是否打印进度信息
 
     返回：
@@ -576,8 +664,18 @@ def extract_video_features(
         print("[Parser] Step 2/3: 提取I帧缩略图...")
     iframe_thumbnails = extract_iframe_thumbnails(video_path, dc_width, dc_height)
 
-    # 获取I帧时间戳
-    iframe_pts = get_video_pts_for_iframes(video_path)
+    # 获取 I 帧时间戳。对经过验证的 CFR 视频，I 帧 frame_idx / fps
+    # 与 FFprobe PTS 对齐，可避免一次昂贵的全帧 FFprobe 扫描。
+    if timestamp_source == "frame_index":
+        fps = get_video_fps(video_path)
+        iframe_pts = get_iframe_pts_from_frame_indices(all_frames, fps)
+    elif timestamp_source == "ffprobe":
+        iframe_pts = get_video_pts_for_iframes(video_path)
+    else:
+        raise ValueError(
+            "timestamp_source must be 'frame_index' or 'ffprobe', "
+            f"got {timestamp_source!r}"
+        )
 
     # Step 3: GOP分割
     if verbose:
